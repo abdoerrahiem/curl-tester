@@ -48,6 +48,26 @@ export async function initDb() {
       ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
     `);
 
+    // Shared requests table (for public link sharing like ReqBin c-:shareCode)
+    await connection.query(`
+      CREATE TABLE IF NOT EXISTS shared_requests (
+        id INT AUTO_INCREMENT PRIMARY KEY,
+        share_code VARCHAR(32) NOT NULL UNIQUE,
+        user_id INT NULL,
+        source VARCHAR(50) DEFAULT 'curl',
+        method VARCHAR(20) NOT NULL,
+        url TEXT NOT NULL,
+        curl_command LONGTEXT,
+        headers JSON,
+        body LONGTEXT,
+        response_data JSON,
+        views INT DEFAULT 0,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        INDEX idx_share_code (share_code),
+        CONSTRAINT fk_share_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE SET NULL
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+    `);
+
     console.log('Database tables verified/initialized.');
   } finally {
     connection.release();

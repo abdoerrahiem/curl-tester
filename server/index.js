@@ -6,6 +6,7 @@ import { OAuth2Client } from 'google-auth-library';
 import dotenv from 'dotenv';
 import pool, { initDb } from './db.js';
 import { executeViaCloudflareWorker } from './cf-worker-request.js';
+import { executeWarpRequest } from './warp-request.js';
 
 dotenv.config();
 
@@ -17,8 +18,8 @@ const JWT_SECRET = process.env.JWT_SECRET || 'secret_jwt_curl_tester';
 const googleClient = new OAuth2Client(GOOGLE_CLIENT_ID);
 
 app.use(cors());
-app.use(express.json({ limit: '10mb' }));
-app.use(express.urlencoded({ extended: true, limit: '10mb' }));
+app.use(express.json({ limit: '50mb' }));
+app.use(express.urlencoded({ extended: true, limit: '50mb' }));
 
 // Auth Middleware (optional or required based on endpoint)
 const authenticateUser = async (req, res, next) => {
@@ -254,6 +255,97 @@ app.delete('/api/history', authenticateUser, async (req, res) => {
   }
 });
 
+// ======================= SHARE REQUEST API =======================
+// Create public share link (like ReqBin c-:shareCode)
+app.post('/api/share', optionalAuth, async (req, res) => {
+  const {
+    source = 'curl',
+    method = 'GET',
+    url,
+    curlCommand = '',
+    headers = {},
+    body = null,
+    responseData = null
+  } = req.body;
+
+  if (!url) {
+    return res.status(400).json({ error: true, message: 'URL is required to share' });
+  }
+
+  try {
+    // Generate unique random alphanumeric code (8 chars, e.g. 'c-zrw49lvo')
+    const randomChars = Math.random().toString(36).substring(2, 10);
+    const shareCode = `c-${randomChars}`;
+    const userId = req.user?.id || null;
+
+    await pool.query(
+      `INSERT INTO shared_requests (share_code, user_id, source, method, url, curl_command, headers, body, response_data) 
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        shareCode,
+        userId,
+        source,
+        method.toUpperCase(),
+        url,
+        curlCommand,
+        JSON.stringify(headers || {}),
+        body !== null && typeof body === 'object' ? JSON.stringify(body) : (body || null),
+        responseData ? JSON.stringify(responseData) : null
+      ]
+    );
+
+    return res.json({
+      success: true,
+      shareCode,
+      shareUrl: `https://curl.abdurcodes.com/${shareCode}`
+    });
+  } catch (err) {
+    console.error('Create share error:', err);
+    return res.status(500).json({ error: true, message: 'Failed to generate share link: ' + err.message });
+  }
+});
+
+// Get shared request by code
+app.get('/api/share/:code', async (req, res) => {
+  let code = req.params.code;
+  if (!code.startsWith('c-')) {
+    code = `c-${code}`;
+  }
+
+  try {
+    const [rows] = await pool.query(
+      `SELECT * FROM shared_requests WHERE share_code = ? LIMIT 1`,
+      [code]
+    );
+
+    if (rows.length === 0) {
+      return res.status(404).json({ error: true, message: 'Shared request not found or expired' });
+    }
+
+    // Increment views count asynchronously
+    pool.query('UPDATE shared_requests SET views = views + 1 WHERE id = ?', [rows[0].id]).catch(() => {});
+
+    const item = rows[0];
+    return res.json({
+      success: true,
+      data: {
+        shareCode: item.share_code,
+        source: item.source,
+        method: item.method,
+        url: item.url,
+        curlCommand: item.curl_command,
+        headers: typeof item.headers === 'string' ? JSON.parse(item.headers) : item.headers,
+        body: item.body,
+        responseData: typeof item.response_data === 'string' ? JSON.parse(item.response_data) : item.response_data,
+        createdAt: item.created_at
+      }
+    });
+  } catch (err) {
+    console.error('Get share error:', err);
+    return res.status(500).json({ error: true, message: 'Database error: ' + err.message });
+  }
+});
+
 // Proxy Execution route
 app.post(['/api/proxy', '/api/execute'], optionalAuth, async (req, res) => {
   const {
@@ -261,6 +353,7 @@ app.post(['/api/proxy', '/api/execute'], optionalAuth, async (req, res) => {
     url,
     headers = {},
     body = null,
+    formData = null,
     insecure = false,
     timeout = 30000,
     source = 'curl',
@@ -310,12 +403,54 @@ app.post(['/api/proxy', '/api/execute'], optionalAuth, async (req, res) => {
       insecure
     };
 
-    if (!['GET', 'HEAD'].includes(requestOptions.method) && body !== null && body !== undefined) {
+    // Handle multipart/form-data with file attachments
+    if (!['GET', 'HEAD'].includes(requestOptions.method) && formData && Array.isArray(formData) && formData.length > 0) {
+      const boundary = '----WebKitFormBoundary' + Math.random().toString(36).substring(2) + Date.now().toString(36);
+      const chunks = [];
+      for (const item of formData) {
+        if (!item || !item.key) continue;
+        if (item.type === 'file' && item.base64) {
+          const fileBuf = Buffer.from(item.base64, 'base64');
+          const filename = item.fileName || 'file.bin';
+          const contentType = item.contentType || 'application/octet-stream';
+          const partHeader = `--${boundary}\r\nContent-Disposition: form-data; name="${item.key}"; filename="${filename}"\r\nContent-Type: ${contentType}\r\n\r\n`;
+          chunks.push(Buffer.from(partHeader, 'utf-8'));
+          chunks.push(fileBuf);
+          chunks.push(Buffer.from('\r\n', 'utf-8'));
+        } else {
+          const partHeader = `--${boundary}\r\nContent-Disposition: form-data; name="${item.key}"\r\n\r\n${item.value !== undefined && item.value !== null ? item.value : ''}\r\n`;
+          chunks.push(Buffer.from(partHeader, 'utf-8'));
+        }
+      }
+      chunks.push(Buffer.from(`--${boundary}--\r\n`, 'utf-8'));
+      const fullMultipartBuffer = Buffer.concat(chunks);
+
+      for (const k of Object.keys(cleanHeaders)) {
+        if (k.toLowerCase() === 'content-type') {
+          delete cleanHeaders[k];
+        }
+      }
+      cleanHeaders['Content-Type'] = `multipart/form-data; boundary=${boundary}`;
+      requestOptions.body = fullMultipartBuffer.toString('binary');
+    } else if (!['GET', 'HEAD'].includes(requestOptions.method) && body !== null && body !== undefined) {
       requestOptions.body = typeof body === 'object' ? JSON.stringify(body) : String(body);
     }
 
-    // Eksekusi request lewat Cloudflare WARP egress
-    const response = await executeViaCloudflareWorker(url, requestOptions);
+    // Eksekusi request: gunakan Cloudflare Worker, atau fallback ke Cloudflare WARP SOCKS5 jika insecure atau jika Worker mengembalikan error SSL 526
+    let response;
+    if (insecure) {
+      response = await executeWarpRequest(url, requestOptions);
+    } else {
+      try {
+        response = await executeViaCloudflareWorker(url, requestOptions);
+        if (response.statusCode === 526) {
+          // SSL cert problem pada Worker edge, fallback via WARP SOCKS5 lokal dengan insecure bypass
+          response = await executeWarpRequest(url, { ...requestOptions, insecure: true });
+        }
+      } catch (err) {
+        response = await executeWarpRequest(url, requestOptions);
+      }
+    }
     const endTime = performance.now();
     const rawBody = response.body;
 
@@ -330,17 +465,21 @@ app.post(['/api/proxy', '/api/execute'], optionalAuth, async (req, res) => {
     if (req.user && req.user.id) {
       try {
         const headerList = Object.entries(cleanHeaders).map(([key, value]) => ({ key, value }));
+        const historyBody = formData && Array.isArray(formData) && formData.length > 0
+          ? `[Multipart Form: ${formData.map(f => f.key + (f.type === 'file' ? ` (@${f.fileName || 'file'})` : `=${f.value}`)).join(', ')}]`
+          : (requestOptions.body || '');
+
         await pool.query(
           `INSERT INTO request_history (user_id, source, method, url, curl_command, headers, body, status, time_ms) 
            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           [
             req.user.id,
             source,
-            options.method,
+            requestOptions.method,
             url,
             curlCommand,
             JSON.stringify(headerList),
-            options.body || '',
+            historyBody,
             String(response.statusCode),
             timeMs
           ]

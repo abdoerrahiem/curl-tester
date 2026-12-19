@@ -67,6 +67,8 @@ export function parseCurlCommand(raw) {
   let url = '';
   const headers = {};
   let body = null;
+  let formData = null;
+  let insecure = false;
 
   // Regex tokenizer untuk menangani string dengan quote dan spasi
   const regex = /[^\s"']+|"([^"\\]*(?:\\.[^"\\]*)*)"|'([^'\\]*(?:\\.[^'\\]*)*)'/g;
@@ -107,6 +109,42 @@ export function parseCurlCommand(raw) {
       body = tokens[i + 1] || '';
       if (method === 'GET') method = 'POST';
       i += 2;
+    } else if (t === '-F' || t === '--form' || t === '--form-string') {
+      if (!formData) formData = [];
+      const formVal = tokens[i + 1] || '';
+      const eqIdx = formVal.indexOf('=');
+      if (eqIdx !== -1) {
+        const k = formVal.slice(0, eqIdx).trim();
+        const v = formVal.slice(eqIdx + 1).trim();
+        if (v.startsWith('@')) {
+          // File attachment notation: @filename or @/path/to/file.ext;type=image/png
+          let rawPath = v.slice(1);
+          let mime = '';
+          const semiIdx = rawPath.indexOf(';');
+          if (semiIdx !== -1) {
+            const extra = rawPath.slice(semiIdx + 1);
+            rawPath = rawPath.slice(0, semiIdx).trim();
+            const typeMatch = extra.match(/type=([^;]+)/i);
+            if (typeMatch) mime = typeMatch[1].trim();
+          }
+          const fileName = rawPath.split(/[\/\\]/).pop() || 'file.bin';
+          formData.push({
+            type: 'file',
+            key: k,
+            fileName,
+            contentType: mime || 'application/octet-stream',
+            filePath: rawPath
+          });
+        } else {
+          formData.push({
+            type: 'text',
+            key: k,
+            value: v
+          });
+        }
+      }
+      if (method === 'GET') method = 'POST';
+      i += 2;
     } else if (t === '-A' || t === '--user-agent') {
       headers['User-Agent'] = tokens[i + 1] || '';
       i += 2;
@@ -118,8 +156,11 @@ export function parseCurlCommand(raw) {
         headers['Authorization'] = 'Basic ' + userpass;
       }
       i += 2;
-    } else if (t === '--location' || t === '-L' || t === '-k' || t === '--insecure' || t === '-s' || t === '--silent' || t === '-v' || t === '--verbose') {
-      // Abaikan curl flag flags umum yang tidak mempengaruhi payload
+    } else if (t === '-k' || t === '--insecure') {
+      insecure = true;
+      i++;
+    } else if (t === '--location' || t === '-L' || t === '-s' || t === '--silent' || t === '-v' || t === '--verbose' || t === '-i' || t === '--include') {
+      // Abaikan curl flags umum yang tidak mempengaruhi payload
       i++;
     } else if (t.startsWith('http://') || t.startsWith('https://')) {
       url = t;
@@ -144,5 +185,5 @@ export function parseCurlCommand(raw) {
     }
   }
 
-  return { method, url, headers, body, sanitizedCurl: sanitized };
+  return { method, url, headers, body, formData, insecure, sanitizedCurl: sanitized };
 }

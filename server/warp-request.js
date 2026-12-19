@@ -26,13 +26,22 @@ export function executeWarpRequest(targetUrl, options = {}) {
         headers['User-Agent'] = 'curl/8.7.1';
       }
 
+      // Sanitize header values for Node http/https client (prevent ERR_INVALID_CHAR)
+      const sanitizedHeaders = {};
+      for (const [k, v] of Object.entries(headers)) {
+        if (v !== undefined && v !== null) {
+          // Replace non-ISO-8859-1 / unicode characters with ASCII or strip invalid chars
+          sanitizedHeaders[k] = String(v).replace(/[^\t\x20-\x7e\x80-\xff]/g, '');
+        }
+      }
+
       const reqOptions = {
         protocol: parsedUrl.protocol,
         hostname: parsedUrl.hostname,
         port: parsedUrl.port || (isHttps ? 443 : 80),
         path: parsedUrl.pathname + parsedUrl.search,
         method,
-        headers,
+        headers: sanitizedHeaders,
         agent: warpAgent,
         timeout
       };

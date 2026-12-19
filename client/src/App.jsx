@@ -20,9 +20,18 @@ import {
   LogIn,
   LogOut,
   User as UserIcon,
-  Users
+  Users,
+  Eye,
+  AlignLeft,
+  Braces,
+  Share2,
+  Square,
+  XCircle,
+  Paperclip,
+  Upload
 } from 'lucide-react';
 import { parseCurlCommand, sanitizeCurlInput } from './utils/curlParser';
+import JsonTreeView from './components/JsonTreeView';
 
 const GOOGLE_CLIENT_ID = '679480905723-2a923njts4dmr3l84kea5uuh6f40q6gr.apps.googleusercontent.com';
 
@@ -57,16 +66,24 @@ export default function App() {
   // Tab cURL specific state
   const [rawCurl, setRawCurl] = useState('');
   const [curlLoading, setCurlLoading] = useState(false);
+  const curlAbortControllerRef = useRef(null);
   const [curlResponse, setCurlResponse] = useState(null);
+  const [curlViewMode, setCurlViewMode] = useState('pretty'); // 'pretty' | 'text' | 'preview'
 
   // Tab API Tester specific state
   const [method, setMethod] = useState('GET');
   const [url, setUrl] = useState('');
   const [headers, setHeaders] = useState([]);
+  const [bodyType, setBodyType] = useState('raw'); // 'raw' | 'form-data'
   const [body, setBody] = useState('');
+  const [formData, setFormData] = useState([
+    { key: '', type: 'text', value: '', fileName: '', contentType: '', base64: '' }
+  ]);
   const [subTab, setSubTab] = useState('headers');
   const [testerLoading, setTesterLoading] = useState(false);
+  const testerAbortControllerRef = useRef(null);
   const [testerResponse, setTesterResponse] = useState(null);
+  const [testerViewMode, setTesterViewMode] = useState('pretty'); // 'pretty' | 'text' | 'preview'
 
   // Import cURL Modal in Tester tab
   const [importCurlModalOpen, setImportCurlModalOpen] = useState(false);
@@ -81,6 +98,13 @@ export default function App() {
   const [usersSearch, setUsersSearch] = useState('');
   const [copiedId, setCopiedId] = useState(null);
   const [copied, setCopied] = useState(false);
+
+  // Share link state
+  const [shareLoading, setShareLoading] = useState(false);
+  const [shareModalOpen, setShareModalOpen] = useState(false);
+  const [shareUrl, setShareUrl] = useState('');
+  const [shareCopied, setShareCopied] = useState(false);
+  const [sharedBanner, setSharedBanner] = useState(null);
 
   // Ref Google Button container
   const googleBtnRef = useRef(null);
@@ -332,16 +356,42 @@ export default function App() {
   };
 
   // Convert tester state to cURL command string
-  const generateCurlFromTester = (tMethod = method, tUrl = url, tHeaders = headers, tBody = body) => {
+  const generateCurlFromTester = (
+    tMethod = method,
+    tUrl = url,
+    tHeaders = headers,
+    tBody = body,
+    tBodyType = bodyType,
+    tFormData = formData
+  ) => {
     let cmd = `curl -X ${tMethod} "${tUrl || 'https://api.example.com'}"`;
     tHeaders.forEach((h) => {
       if (h.key.trim()) {
-        cmd += ` \\\n  -H "${h.key}: ${h.value}"`;
+        cmd += ` \
+  -H "${h.key}: ${h.value}"`;
       }
     });
-    if (!['GET', 'HEAD'].includes(tMethod) && tBody && tBody.trim()) {
-      const escapedBody = tBody.replace(/'/g, "'\\''");
-      cmd += ` \\\n  -d '${escapedBody}'`;
+
+    if (!['GET', 'HEAD'].includes(tMethod)) {
+      if (tBodyType === 'form-data') {
+        tFormData.forEach((f) => {
+          if (!f.key.trim()) return;
+          if (f.type === 'file') {
+            const fileName = f.fileName || 'file.bin';
+            const mime = f.contentType ? `;type=${f.contentType}` : '';
+            cmd += ` \
+  -F "${f.key}=@${fileName}${mime}"`;
+          } else {
+            const escapedVal = (f.value || '').replace(/"/g, '\"');
+            cmd += ` \
+  -F "${f.key}=${escapedVal}"`;
+          }
+        });
+      } else if (tBody && tBody.trim()) {
+        const escapedBody = tBody.replace(/'/g, "'\''");
+        cmd += ` \
+  -d '${escapedBody}'`;
+      }
     }
     return cmd;
   };
@@ -363,7 +413,14 @@ export default function App() {
         setHeaders(
           parsed.headers ? Object.entries(parsed.headers).map(([key, value]) => ({ key, value })) : []
         );
-        setBody(parsed.body || '');
+        if (parsed.formData && parsed.formData.length > 0) {
+          setBodyType('form-data');
+          setFormData(parsed.formData);
+          setBody('');
+        } else {
+          setBodyType('raw');
+          setBody(parsed.body || '');
+        }
       }
     } else {
       setMethod(item.method || 'GET');
@@ -373,6 +430,134 @@ export default function App() {
     }
     setMainTab('tester');
   };
+
+  // Share current request (create public share link like ReqBin c-:shareCode)
+  const handleShareCurrentRequest = async () => {
+    let reqUrl = '';
+    let reqMethod = 'GET';
+    let reqHeaders = {};
+    let reqBody = null;
+    let reqCurlCmd = '';
+    let reqRespData = null;
+
+    if (mainTab === 'curl') {
+      if (!rawCurl.trim()) {
+        alert('Silakan masukkan command cURL terlebih dahulu sebelum membuat link share.');
+        return;
+      }
+      const parsed = parseCurlCommand(rawCurl);
+      if (!parsed || !parsed.url) {
+        alert('Sintaks cURL tidak valid atau belum memiliki URL.');
+        return;
+      }
+      reqUrl = parsed.url;
+      reqMethod = parsed.method || 'GET';
+      reqHeaders = parsed.headers || {};
+      reqBody = parsed.body || null;
+      reqCurlCmd = rawCurl;
+      reqRespData = curlResponse;
+    } else {
+      if (!url.trim()) {
+        alert('Silakan masukkan URL target terlebih dahulu sebelum membuat link share.');
+        return;
+      }
+      reqUrl = url.trim();
+      reqMethod = method || 'GET';
+      headers.forEach((h) => {
+        if (h.key.trim()) reqHeaders[h.key.trim()] = h.value;
+      });
+      if (bodyType === "form-data") {
+        reqBody = formData.filter(f => f.key.trim());
+      } else {
+        reqBody = body || null;
+      }
+      reqCurlCmd = generateCurlFromTester(method, url, headers, body, bodyType, formData);
+      reqRespData = testerResponse;
+    }
+
+    setShareLoading(true);
+    try {
+      const headersPayload = { 'Content-Type': 'application/json' };
+      if (token) headersPayload['Authorization'] = `Bearer ${token}`;
+
+      const res = await fetch('/api/share', {
+        method: 'POST',
+        headers: headersPayload,
+        body: JSON.stringify({
+          source: mainTab,
+          method: reqMethod,
+          url: reqUrl,
+          curlCommand: reqCurlCmd,
+          headers: reqHeaders,
+          body: reqBody,
+          responseData: reqRespData
+        })
+      });
+
+      const data = await res.json();
+      if (res.ok && data.shareUrl) {
+        setShareUrl(data.shareUrl);
+        setShareCopied(false);
+        setShareModalOpen(true);
+      } else {
+        alert(data.message || 'Gagal membuat share link');
+      }
+    } catch (err) {
+      alert('Error saat membuat share link: ' + err.message);
+    } finally {
+      setShareLoading(false);
+    }
+  };
+
+  // Check URL pathname or query for shared request code on initial mount (e.g. /c-zrw49lvo or ?c=zrw49lvo)
+  useEffect(() => {
+    const pathname = window.location.pathname;
+    const searchParams = new URLSearchParams(window.location.search);
+    let code = searchParams.get('c') || searchParams.get('share');
+
+    if (!code) {
+      const match = pathname.match(/^\/(c-[a-zA-Z0-9]+)/);
+      if (match) {
+        code = match[1];
+      }
+    }
+
+    if (!code) return;
+
+    const loadSharedRequest = async (shareCode) => {
+      try {
+        const res = await fetch(`/api/share/${shareCode}`);
+        if (!res.ok) return;
+        const result = await res.json();
+        if (result.success && result.data) {
+          const item = result.data;
+          setSharedBanner(`Memuat shared request (${item.shareCode})`);
+
+          if (item.source === 'curl' || item.curlCommand) {
+            setRawCurl(item.curlCommand || `curl -X ${item.method} "${item.url}"`);
+            setMainTab('curl');
+            if (item.responseData) {
+              setCurlResponse(item.responseData);
+            }
+          } else {
+            setMethod(item.method || 'GET');
+            setUrl(item.url || '');
+            const hdrs = item.headers ? Object.entries(item.headers).map(([key, value]) => ({ key, value })) : [];
+            setHeaders(hdrs);
+            setBody(typeof item.body === 'string' ? item.body : (item.body ? JSON.stringify(item.body, null, 2) : ''));
+            setMainTab('tester');
+            if (item.responseData) {
+              setTesterResponse(item.responseData);
+            }
+          }
+        }
+      } catch (e) {
+        console.error('Gagal memuat shared request:', e);
+      }
+    };
+
+    loadSharedRequest(code);
+  }, []);
 
   // Handler format & clean cURL
   const handleAutoCleanCurl = () => {
@@ -396,9 +581,28 @@ export default function App() {
     setRawCurl(formatted);
   };
 
+  // Cancel running cURL request
+  const cancelCurlRequest = () => {
+    if (curlAbortControllerRef.current) {
+      curlAbortControllerRef.current.abort();
+      curlAbortControllerRef.current = null;
+    }
+    setCurlLoading(false);
+    setCurlResponse({
+      error: true,
+      message: 'Request dibatalkan oleh pengguna (Request Aborted/Canceled).'
+    });
+  };
+
   // Execute from Tab 1: cURL Only
   const executeRawCurl = async () => {
     if (!rawCurl.trim()) return;
+    if (curlAbortControllerRef.current) {
+      curlAbortControllerRef.current.abort();
+    }
+    const abortController = new AbortController();
+    curlAbortControllerRef.current = abortController;
+
     setCurlLoading(true);
     setCurlResponse(null);
 
@@ -419,11 +623,13 @@ export default function App() {
       const res = await fetch('/api/proxy', {
         method: 'POST',
         headers: reqHeaders,
+        signal: abortController.signal,
         body: JSON.stringify({
           url: parsed.url,
           method: parsed.method,
           headers: parsed.headers,
           body: parsed.body,
+          insecure: Boolean(parsed.insecure),
           source: 'curl',
           curlCommand: rawCurl
         })
@@ -445,18 +651,47 @@ export default function App() {
         timeMs: data?.timeMs || 0
       });
     } catch (err) {
-      setCurlResponse({
-        error: true,
-        message: 'Gagal menghubungi server proxy: ' + err.message
-      });
+      if (err.name === 'AbortError') {
+        setCurlResponse({
+          error: true,
+          message: 'Request dibatalkan oleh pengguna (Request Aborted/Canceled).'
+        });
+      } else {
+        setCurlResponse({
+          error: true,
+          message: 'Gagal menghubungi server proxy: ' + err.message
+        });
+      }
     } finally {
+      if (curlAbortControllerRef.current === abortController) {
+        curlAbortControllerRef.current = null;
+      }
       setCurlLoading(false);
     }
+  };
+
+  // Cancel running tester request
+  const cancelTesterRequest = () => {
+    if (testerAbortControllerRef.current) {
+      testerAbortControllerRef.current.abort();
+      testerAbortControllerRef.current = null;
+    }
+    setTesterLoading(false);
+    setTesterResponse({
+      error: true,
+      message: 'Request dibatalkan oleh pengguna (Request Aborted/Canceled).'
+    });
   };
 
   // Execute from Tab 2: API Tester Visual
   const executeTesterRequest = async () => {
     if (!url.trim()) return;
+    if (testerAbortControllerRef.current) {
+      testerAbortControllerRef.current.abort();
+    }
+    const abortController = new AbortController();
+    testerAbortControllerRef.current = abortController;
+
     setTesterLoading(true);
     setTesterResponse(null);
 
@@ -465,23 +700,33 @@ export default function App() {
       if (h.key.trim()) headerMap[h.key.trim()] = h.value;
     });
 
-    const activeCurl = generateCurlFromTester(method, url, headers, body);
+    const activeCurl = generateCurlFromTester(method, url, headers, body, bodyType, formData);
 
     try {
       const reqHeaders = { 'Content-Type': 'application/json' };
       if (token) reqHeaders['Authorization'] = `Bearer ${token}`;
 
+      const payload = {
+        url,
+        method,
+        headers: headerMap,
+        source: 'tester',
+        curlCommand: activeCurl
+      };
+
+      if (!['GET', 'HEAD'].includes(method)) {
+        if (bodyType === 'form-data') {
+          payload.formData = formData.filter((f) => f.key.trim());
+        } else {
+          payload.body = body;
+        }
+      }
+
       const res = await fetch('/api/proxy', {
         method: 'POST',
         headers: reqHeaders,
-        body: JSON.stringify({
-          url,
-          method,
-          headers: headerMap,
-          body: !['GET', 'HEAD'].includes(method) ? body : undefined,
-          source: 'tester',
-          curlCommand: activeCurl
-        })
+        signal: abortController.signal,
+        body: JSON.stringify(payload)
       });
 
       const data = await res.json();
@@ -495,16 +740,26 @@ export default function App() {
         url,
         curlCommand: activeCurl,
         headers: [...headers],
-        body: !['GET', 'HEAD'].includes(method) ? body : '',
+        body: !['GET', 'HEAD'].includes(method) ? (bodyType === 'form-data' ? '[Multipart Form Data]' : body) : '',
         status: data?.status || (data?.error ? 'ERR' : 200),
         timeMs: data?.timeMs || 0
       });
     } catch (err) {
-      setTesterResponse({
-        error: true,
-        message: 'Gagal menghubungi server proxy: ' + err.message
-      });
+      if (err.name === 'AbortError') {
+        setTesterResponse({
+          error: true,
+          message: 'Request dibatalkan oleh pengguna (Request Aborted/Canceled).'
+        });
+      } else {
+        setTesterResponse({
+          error: true,
+          message: 'Gagal menghubungi server proxy: ' + err.message
+        });
+      }
     } finally {
+      if (testerAbortControllerRef.current === abortController) {
+        testerAbortControllerRef.current = null;
+      }
       setTesterLoading(false);
     }
   };
@@ -522,7 +777,12 @@ export default function App() {
     if (parsed.headers && Object.keys(parsed.headers).length > 0) {
       setHeaders(Object.entries(parsed.headers).map(([key, value]) => ({ key, value })));
     }
-    if (parsed.body) {
+    if (parsed.formData && parsed.formData.length > 0) {
+      setBodyType('form-data');
+      setFormData(parsed.formData);
+      setSubTab('body');
+    } else if (parsed.body) {
+      setBodyType('raw');
       setBody(parsed.body);
       setSubTab('body');
     }
@@ -531,7 +791,12 @@ export default function App() {
   };
 
   // Render Response Box
-  const renderResponseBox = (resp, isLoading) => {
+  const renderResponseBox = (resp, isLoading, viewMode, setViewMode, onCancel) => {
+    const isHtml = resp?.headers && (
+      (resp.headers['content-type'] && resp.headers['content-type'].includes('text/html')) ||
+      (typeof resp.body === 'string' && /<!doctype html|<html/i.test(resp.body))
+    );
+
     return (
       <div className="p-6 space-y-4">
         {/* Response Meta Header */}
@@ -564,15 +829,63 @@ export default function App() {
         {/* Response Body Box: capped at 60vh */}
         <div className="space-y-2">
           <div className="flex justify-between items-center text-xs">
-            <span className="text-zinc-500 dark:text-zinc-400">Response Body</span>
+            <span className="text-zinc-500 dark:text-zinc-400 font-medium">Response Body</span>
             {resp && resp.body && (
-              <button
-                onClick={() => copyToClipboard(resp.body)}
-                className="text-xs text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-200 flex items-center gap-1 transition cursor-pointer"
-              >
-                {copied ? <Check size={12} className="text-emerald-500" /> : <Copy size={12} />}
-                {copied ? 'Copied' : 'Copy Body'}
-              </button>
+              <div className="flex items-center gap-2">
+                {/* View Mode Selector: Pretty, Text, Preview */}
+                <div className="flex items-center bg-zinc-200/70 dark:bg-zinc-800 p-0.5 rounded-md border border-zinc-300 dark:border-zinc-700/80 text-[11px] font-mono">
+                  <button
+                    type="button"
+                    onClick={() => setViewMode('pretty')}
+                    className={`px-2 py-0.5 rounded flex items-center gap-1 transition ${
+                      viewMode === 'pretty'
+                        ? 'bg-white dark:bg-zinc-900 text-zinc-900 dark:text-white font-semibold shadow-xs'
+                        : 'text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-white'
+                    }`}
+                    title="Pretty formatted JSON/Code"
+                  >
+                    <Braces size={11} />
+                    <span>Pretty</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setViewMode('text')}
+                    className={`px-2 py-0.5 rounded flex items-center gap-1 transition ${
+                      viewMode === 'text'
+                        ? 'bg-white dark:bg-zinc-900 text-zinc-900 dark:text-white font-semibold shadow-xs'
+                        : 'text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-white'
+                    }`}
+                    title="Plain unformatted text"
+                  >
+                    <AlignLeft size={11} />
+                    <span>Text</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setViewMode('preview')}
+                    className={`px-2 py-0.5 rounded flex items-center gap-1 transition ${
+                      viewMode === 'preview'
+                        ? 'bg-white dark:bg-zinc-900 text-zinc-900 dark:text-white font-semibold shadow-xs'
+                        : 'text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-white'
+                    }`}
+                    title="Rendered HTML preview"
+                  >
+                    <Eye size={11} />
+                    <span>Preview</span>
+                  </button>
+                </div>
+
+                <div className="h-3.5 w-px bg-zinc-300 dark:bg-zinc-700" />
+
+                <button
+                  type="button"
+                  onClick={() => copyToClipboard(resp.body)}
+                  className="text-xs text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-200 flex items-center gap-1 transition cursor-pointer px-1.5 py-0.5 rounded hover:bg-zinc-200/50 dark:hover:bg-zinc-800"
+                >
+                  {copied ? <Check size={12} className="text-emerald-500" /> : <Copy size={12} />}
+                  <span>{copied ? 'Copied' : 'Copy'}</span>
+                </button>
+              </div>
             )}
           </div>
 
@@ -580,6 +893,16 @@ export default function App() {
             <div className="h-[280px] max-h-[60vh] rounded-lg border border-dashed border-zinc-300 dark:border-zinc-800 flex flex-col items-center justify-center text-zinc-400 text-xs space-y-3">
               <div className="w-6 h-6 border-2 border-zinc-400 border-t-transparent rounded-full animate-spin" />
               <span>Executing request via backend proxy...</span>
+              {onCancel && (
+                <button
+                  type="button"
+                  onClick={onCancel}
+                  className="mt-2 px-3 py-1.5 rounded-md bg-rose-500/10 hover:bg-rose-500/20 text-rose-600 dark:text-rose-400 border border-rose-500/30 text-xs font-semibold flex items-center gap-1.5 transition cursor-pointer active:scale-95"
+                >
+                  <Square size={11} fill="currentColor" />
+                  <span>Cancel Request</span>
+                </button>
+              )}
             </div>
           ) : resp?.error ? (
             <div className="p-4 rounded-lg bg-rose-500/10 border border-rose-500/20 text-rose-600 dark:text-rose-400 text-xs font-mono space-y-1">
@@ -589,9 +912,28 @@ export default function App() {
               <div>{resp.message}</div>
             </div>
           ) : resp ? (
-            <pre className="max-h-[60vh] p-4 rounded-lg bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800/80 text-xs font-mono text-zinc-800 dark:text-zinc-200 overflow-auto whitespace-pre-wrap select-all">
-              {formatBody(resp.body)}
-            </pre>
+            viewMode === 'preview' ? (
+              <div className="h-[400px] max-h-[60vh] rounded-lg bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800/80 overflow-auto">
+                {isHtml ? (
+                  <iframe
+                    title="Response HTML Preview"
+                    srcDoc={typeof resp.body === 'string' ? resp.body : JSON.stringify(resp.body)}
+                    className="w-full h-full border-none bg-white"
+                    sandbox="allow-same-origin"
+                  />
+                ) : (
+                  <JsonTreeView data={resp.body} />
+                )}
+              </div>
+            ) : viewMode === 'text' ? (
+              <pre className="max-h-[60vh] p-4 rounded-lg bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800/80 text-xs font-mono text-zinc-800 dark:text-zinc-200 overflow-auto whitespace-pre-wrap select-text">
+                {typeof resp.body === 'object' ? JSON.stringify(resp.body) : String(resp.body || '')}
+              </pre>
+            ) : (
+              <pre className="max-h-[60vh] p-4 rounded-lg bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800/80 text-xs font-mono text-zinc-800 dark:text-zinc-200 overflow-auto whitespace-pre-wrap select-text">
+                {formatBody(resp.body)}
+              </pre>
+            )
           ) : (
             <div className="h-[280px] max-h-[60vh] rounded-lg border border-dashed border-zinc-300 dark:border-zinc-800 flex flex-col items-center justify-center text-zinc-400 dark:text-zinc-500 text-xs space-y-2">
               <Code size={24} className="opacity-40" />
@@ -771,7 +1113,24 @@ export default function App() {
           )}
         </div>
 
-
+        {/* Share Button (ReqBin style) */}
+        {((mainTab === 'curl' && rawCurl.trim()) || (mainTab === 'tester' && url.trim())) && (
+          <div className="flex items-center py-2">
+            <button
+              onClick={handleShareCurrentRequest}
+              disabled={shareLoading}
+              className="px-3 py-1.5 rounded-lg bg-zinc-100 dark:bg-zinc-800/90 hover:bg-zinc-200 dark:hover:bg-zinc-700 text-zinc-800 dark:text-zinc-200 border border-zinc-200 dark:border-zinc-700/80 font-semibold text-xs flex items-center gap-1.5 transition cursor-pointer shadow-xs active:scale-95 disabled:opacity-50"
+              title="Buat link publik untuk membagikan request & response ini"
+            >
+              {shareLoading ? (
+                <div className="w-3.5 h-3.5 border-2 border-current border-t-transparent rounded-full animate-spin" />
+              ) : (
+                <Share2 size={13} className="text-blue-500 dark:text-blue-400" />
+              )}
+              <span>Share Link</span>
+            </button>
+          </div>
+        )}
       </div>
 
       {/* 3. Main Content Area */}
@@ -820,25 +1179,32 @@ export default function App() {
                     <Sparkles size={13} className="text-amber-500" />
                     <span>Format & Clean</span>
                   </button>
-                  <button
-                    onClick={executeRawCurl}
-                    disabled={curlLoading || !rawCurl.trim()}
-                    className="h-10 px-6 rounded-lg bg-zinc-900 dark:bg-zinc-100 text-white dark:text-zinc-900 font-semibold text-xs flex items-center gap-2 hover:opacity-90 active:scale-95 disabled:opacity-50 transition shadow-sm cursor-pointer"
-                  >
-                    {curlLoading ? (
-                      <div className="w-4 h-4 border-2 border-current border-t-transparent rounded-full animate-spin" />
-                    ) : (
+                  {curlLoading ? (
+                    <button
+                      onClick={cancelCurlRequest}
+                      className="h-10 px-5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white font-semibold text-xs flex items-center gap-2 transition shadow-sm cursor-pointer active:scale-95"
+                      title="Batalkan proses request cURL yang sedang berjalan"
+                    >
+                      <Square size={13} fill="currentColor" />
+                      <span>Cancel</span>
+                    </button>
+                  ) : (
+                    <button
+                      onClick={executeRawCurl}
+                      disabled={!rawCurl.trim()}
+                      className="h-10 px-6 rounded-lg bg-zinc-900 dark:bg-zinc-100 text-white dark:text-zinc-900 font-semibold text-xs flex items-center gap-2 hover:opacity-90 active:scale-95 disabled:opacity-50 transition shadow-sm cursor-pointer"
+                    >
                       <Play size={13} fill="currentColor" />
-                    )}
-                    <span>Execute cURL</span>
-                  </button>
+                      <span>Execute cURL</span>
+                    </button>
+                  )}
                 </div>
               </div>
             </div>
 
             {/* Right Panel: cURL Response */}
             <div className="flex-1 lg:w-1/2 flex flex-col bg-zinc-100/50 dark:bg-zinc-950/60 overflow-y-auto">
-              {renderResponseBox(curlResponse, curlLoading)}
+              {renderResponseBox(curlResponse, curlLoading, curlViewMode, setCurlViewMode, cancelCurlRequest)}
             </div>
           </>
         )}
@@ -974,18 +1340,25 @@ export default function App() {
                       className="flex-1 h-11 bg-zinc-50 dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-800 rounded-lg px-4 text-xs font-mono text-zinc-800 dark:text-zinc-200 focus:outline-none focus:ring-1 focus:ring-zinc-400 dark:focus:ring-zinc-600 transition"
                     />
 
-                    <button
-                      onClick={executeTesterRequest}
-                      disabled={testerLoading || !url.trim()}
-                      className="h-11 px-6 rounded-lg bg-zinc-900 dark:bg-zinc-100 text-white dark:text-zinc-900 font-semibold text-xs flex items-center gap-2 hover:opacity-90 active:scale-95 disabled:opacity-50 transition shadow-sm cursor-pointer"
-                    >
-                      {testerLoading ? (
-                        <div className="w-4 h-4 border-2 border-current border-t-transparent rounded-full animate-spin" />
-                      ) : (
+                    {testerLoading ? (
+                      <button
+                        onClick={cancelTesterRequest}
+                        className="h-11 px-5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white font-semibold text-xs flex items-center gap-2 transition shadow-sm cursor-pointer active:scale-95"
+                        title="Batalkan proses request yang sedang berjalan"
+                      >
+                        <Square size={13} fill="currentColor" />
+                        <span>Cancel</span>
+                      </button>
+                    ) : (
+                      <button
+                        onClick={executeTesterRequest}
+                        disabled={!url.trim()}
+                        className="h-11 px-6 rounded-lg bg-zinc-900 dark:bg-zinc-100 text-white dark:text-zinc-900 font-semibold text-xs flex items-center gap-2 hover:opacity-90 active:scale-95 disabled:opacity-50 transition shadow-sm cursor-pointer"
+                      >
                         <Play size={13} fill="currentColor" />
-                      )}
-                      <span>Send</span>
-                    </button>
+                        <span>Send</span>
+                      </button>
+                    )}
                   </div>
                 </div>
 
@@ -1078,26 +1451,158 @@ export default function App() {
 
                 {/* Sub-tab 2: Body */}
                 {subTab === 'body' && (
-                  <div className="space-y-2">
-                    <div className="flex justify-between items-center text-xs">
-                      <span className="text-zinc-400">JSON / Raw Payload</span>
-                      {body && (
+                  <div className="space-y-4">
+                    {/* Body Type Selector */}
+                    <div className="flex items-center justify-between border-b border-zinc-200 dark:border-zinc-800 pb-3 text-xs">
+                      <div className="flex items-center gap-3">
+                        <span className="text-zinc-500 dark:text-zinc-400 font-medium">Body Type:</span>
+                        <div className="flex items-center bg-zinc-200/70 dark:bg-zinc-800 p-0.5 rounded-lg border border-zinc-300 dark:border-zinc-700/80">
+                          <button
+                            type="button"
+                            onClick={() => setBodyType("raw")}
+                            className={"px-3 py-1 rounded-md transition font-medium cursor-pointer " + (bodyType === "raw" ? "bg-white dark:bg-zinc-900 text-zinc-900 dark:text-white shadow-xs" : "text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-white")}
+                          >
+                            Raw (JSON / Text)
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setBodyType("form-data")}
+                            className={"px-3 py-1 rounded-md transition font-medium flex items-center gap-1.5 cursor-pointer " + (bodyType === "form-data" ? "bg-white dark:bg-zinc-900 text-zinc-900 dark:text-white shadow-xs" : "text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-white")}
+                          >
+                            <Paperclip size={12} />
+                            <span>multipart/form-data (File & Text)</span>
+                          </button>
+                        </div>
+                      </div>
+
+                      {bodyType === 'raw' && body && (
                         <button
+                          type="button"
                           onClick={() => setBody(formatBody(body))}
-                          className="text-zinc-500 hover:text-zinc-800 dark:hover:text-zinc-200"
+                          className="text-zinc-500 hover:text-zinc-800 dark:hover:text-zinc-200 cursor-pointer font-medium"
                         >
                           Format JSON
                         </button>
                       )}
                     </div>
-                    <textarea
-                      rows={10}
-                      disabled={['GET', 'HEAD'].includes(method)}
-                      placeholder={['GET', 'HEAD'].includes(method) ? 'Method ini biasanya tidak memiliki request body.' : '{\n  "key": "value"\n}'}
-                      value={body}
-                      onChange={(e) => setBody(e.target.value)}
-                      className="w-full bg-zinc-50 dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-800 rounded-lg p-3 text-xs font-mono text-zinc-800 dark:text-zinc-200 focus:outline-none focus:ring-1 focus:ring-zinc-400 disabled:opacity-40"
-                    />
+
+                    {bodyType === 'raw' ? (
+                      <textarea
+                        rows={10}
+                        disabled={['GET', 'HEAD'].includes(method)}
+                        placeholder={['GET', 'HEAD'].includes(method) ? "Method ini biasanya tidak memiliki request body." : "{\n  \"key\": \"value\"\n}"}
+                        value={body}
+                        onChange={(e) => setBody(e.target.value)}
+                        className="w-full bg-zinc-50 dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-800 rounded-lg p-3 text-xs font-mono text-zinc-800 dark:text-zinc-200 focus:outline-none focus:ring-1 focus:ring-zinc-400 disabled:opacity-40"
+                      />
+                    ) : (
+                      <div className="space-y-3">
+                        <div className="text-[11px] text-zinc-500 dark:text-zinc-400 flex items-center justify-between">
+                          <span>Form Data Fields & Attachments</span>
+                          <span className="text-[10px] text-zinc-400">(File otomatis di-encode base64 saat dikirim via proxy)</span>
+                        </div>
+
+                        <div className="space-y-2">
+                          {formData.map((field, idx) => (
+                            <div key={idx} className="flex items-center gap-2 p-2 bg-zinc-50 dark:bg-zinc-900/60 rounded-lg border border-zinc-200 dark:border-zinc-800/80">
+                              <input
+                                type="text"
+                                placeholder="Field Name / Key"
+                                value={field.key}
+                                onChange={(e) => {
+                                  const updated = [...formData];
+                                  updated[idx].key = e.target.value;
+                                  setFormData(updated);
+                                }}
+                                className="w-1/4 h-8 bg-white dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-800 rounded px-2.5 text-xs font-mono text-zinc-800 dark:text-zinc-200 focus:outline-none focus:ring-1 focus:ring-zinc-400"
+                              />
+
+                              <select
+                                value={field.type}
+                                onChange={(e) => {
+                                  const updated = [...formData];
+                                  updated[idx].type = e.target.value;
+                                  setFormData(updated);
+                                }}
+                                className="h-8 bg-white dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-800 rounded px-2 text-xs font-mono text-zinc-800 dark:text-zinc-200 focus:outline-none"
+                              >
+                                <option value="text">Text</option>
+                                <option value="file">File</option>
+                              </select>
+
+                              {field.type === 'text' ? (
+                                <input
+                                  type="text"
+                                  placeholder="Value"
+                                  value={field.value || ''}
+                                  onChange={(e) => {
+                                    const updated = [...formData];
+                                    updated[idx].value = e.target.value;
+                                    setFormData(updated);
+                                  }}
+                                  className="flex-1 h-8 bg-white dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-800 rounded px-2.5 text-xs font-mono text-zinc-800 dark:text-zinc-200 focus:outline-none focus:ring-1 focus:ring-zinc-400"
+                                />
+                              ) : (
+                                <div className="flex-1 flex items-center gap-2">
+                                  <label className="h-8 px-3 rounded bg-zinc-200/80 dark:bg-zinc-800 hover:bg-zinc-300 dark:hover:bg-zinc-700 text-zinc-800 dark:text-zinc-200 text-xs font-medium flex items-center gap-1.5 cursor-pointer transition">
+                                    <Upload size={12} />
+                                    <span>{field.fileName ? 'Ganti File' : 'Pilih File'}</span>
+                                    <input
+                                      type="file"
+                                      className="hidden"
+                                      onChange={(e) => {
+                                        const file = e.target.files?.[0];
+                                        if (!file) return;
+                                        const reader = new FileReader();
+                                        reader.onload = () => {
+                                          const base64Str = (reader.result || '').split(',')[1] || '';
+                                          const updated = [...formData];
+                                          updated[idx].fileName = file.name;
+                                          updated[idx].contentType = file.type || 'application/octet-stream';
+                                          updated[idx].base64 = base64Str;
+                                          setFormData(updated);
+                                        };
+                                        reader.readAsDataURL(file);
+                                      }}
+                                    />
+                                  </label>
+                                  {field.fileName ? (
+                                    <span className="text-xs font-mono text-zinc-700 dark:text-zinc-300 truncate max-w-[200px]" title={field.fileName}>
+                                      📎 {field.fileName} ({field.contentType || 'file'})
+                                    </span>
+                                  ) : (
+                                    <span className="text-xs text-zinc-400 italic">Belum ada file dipilih</span>
+                                  )}
+                                </div>
+                              )}
+
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  if (formData.length > 1) {
+                                    setFormData(formData.filter((_, i) => i !== idx));
+                                  } else {
+                                    setFormData([{ key: '', type: 'text', value: '', fileName: '', contentType: '', base64: '' }]);
+                                  }
+                                }}
+                                className="p-1 text-zinc-400 hover:text-rose-500 transition cursor-pointer"
+                                title="Hapus baris"
+                              >
+                                <Trash2 size={13} />
+                              </button>
+                            </div>
+                          ))}
+                        </div>
+
+                        <button
+                          type="button"
+                          onClick={() => setFormData([...formData, { key: '', type: 'text', value: '', fileName: '', contentType: '', base64: '' }])}
+                          className="text-xs text-zinc-500 hover:text-zinc-900 dark:hover:text-white flex items-center gap-1.5 font-medium py-1 cursor-pointer"
+                        >
+                          <Plus size={13} /> Add Form Field
+                        </button>
+                      </div>
+                    )}
                   </div>
                 )}
 
@@ -1124,7 +1629,7 @@ export default function App() {
 
             {/* Right Panel: API Tester Response */}
             <div className="flex-1 lg:w-1/2 flex flex-col bg-zinc-100/50 dark:bg-zinc-950/60 overflow-y-auto">
-              {renderResponseBox(testerResponse, testerLoading)}
+              {renderResponseBox(testerResponse, testerLoading, testerViewMode, setTesterViewMode, cancelTesterRequest)}
             </div>
           </>
         )}
@@ -1404,6 +1909,82 @@ export default function App() {
           </div>
         )}
       </main>
+
+      {/* Share Modal Dialog */}
+      {shareModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-xs">
+          <div className="bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-xl shadow-xl w-full max-w-md p-6 space-y-4">
+            <div className="flex justify-between items-center pb-2 border-b border-zinc-100 dark:border-zinc-800">
+              <div className="flex items-center gap-2">
+                <div className="w-7 h-7 rounded-lg bg-blue-500/10 text-blue-500 flex items-center justify-center">
+                  <Share2 size={15} />
+                </div>
+                <h3 className="font-bold text-sm text-zinc-900 dark:text-white">Share cURL Request</h3>
+              </div>
+              <button
+                onClick={() => setShareModalOpen(false)}
+                className="text-zinc-400 hover:text-zinc-600 dark:hover:text-zinc-200 p-1 rounded-md cursor-pointer"
+              >
+                ✕
+              </button>
+            </div>
+
+            <p className="text-xs text-zinc-500 dark:text-zinc-400">
+              Tautan publik ini menyimpan parameter cURL, headers, body, dan respons terakhir (seperti ReqBin). Siapapun yang membuka link ini dapat langsung melihat dan menjalankan request yang sama.
+            </p>
+
+            <div className="space-y-1.5">
+              <label className="text-[11px] font-semibold text-zinc-600 dark:text-zinc-300">
+                Shareable Link (ReqBin format):
+              </label>
+              <div className="flex items-center gap-2">
+                <input
+                  type="text"
+                  readOnly
+                  value={shareUrl}
+                  onClick={(e) => e.target.select()}
+                  className="flex-1 h-9 px-3 bg-zinc-50 dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-800 rounded-lg text-xs font-mono text-zinc-800 dark:text-zinc-200 select-all focus:outline-none"
+                />
+                <button
+                  type="button"
+                  onClick={() => {
+                    navigator.clipboard.writeText(shareUrl);
+                    setShareCopied(true);
+                    setTimeout(() => setShareCopied(false), 2000);
+                  }}
+                  className="h-9 px-3.5 rounded-lg bg-zinc-900 dark:bg-zinc-100 text-white dark:text-zinc-900 font-semibold text-xs flex items-center gap-1.5 hover:opacity-90 active:scale-95 transition cursor-pointer"
+                >
+                  {shareCopied ? <Check size={13} className="text-emerald-400 dark:text-emerald-600" /> : <Copy size={13} />}
+                  <span>{shareCopied ? 'Copied!' : 'Copy'}</span>
+                </button>
+              </div>
+            </div>
+
+            <div className="pt-2 flex justify-end">
+              <button
+                type="button"
+                onClick={() => setShareModalOpen(false)}
+                className="px-4 py-2 text-xs font-medium text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-white cursor-pointer"
+              >
+                Tutup
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Shared request banner notification */}
+      {sharedBanner && (
+        <div className="fixed bottom-4 right-4 z-40 bg-zinc-900 dark:bg-zinc-100 text-white dark:text-zinc-900 px-4 py-2.5 rounded-lg shadow-lg flex items-center gap-3 text-xs">
+          <span>{sharedBanner}</span>
+          <button
+            onClick={() => setSharedBanner(null)}
+            className="text-zinc-400 dark:text-zinc-600 hover:text-white dark:hover:text-zinc-900 cursor-pointer"
+          >
+            ✕
+          </button>
+        </div>
+      )}
     </div>
   );
 }
